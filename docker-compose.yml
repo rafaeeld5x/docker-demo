@@ -1,0 +1,213 @@
+version: "3.9"
+
+services:
+  # ───────────────────────────────────────────────
+  # API Gateway (nginx)
+  # ───────────────────────────────────────────────
+  gateway:
+    build: ./gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      user-service:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+    networks:
+      - microservices
+    restart: unless-stopped
+
+  # ───────────────────────────────────────────────
+  # Frontend (React + Vite)
+  # ───────────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    ports:
+      - "3001:80"
+    depends_on:
+      - gateway
+    networks:
+      - microservices
+    restart: unless-stopped
+
+  # ───────────────────────────────────────────────
+  # User Service (Node.js + Express)
+  # ───────────────────────────────────────────────
+  user-service:
+    build: ./services/user-service
+    environment:
+      - PORT=3001
+      - DB_HOST=users-db
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=users_db
+      - REDIS_URL=redis://redis:6379
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+    depends_on:
+      users-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ───────────────────────────────────────────────
+  # Product Service (Node.js + Express)
+  # ───────────────────────────────────────────────
+  product-service:
+    build: ./services/product-service
+    environment:
+      - PORT=3002
+      - DB_HOST=products-db
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=products_db
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      products-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3002/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ───────────────────────────────────────────────
+  # Order Service (Python + FastAPI)
+  # ───────────────────────────────────────────────
+  order-service:
+    build: ./services/order-service
+    environment:
+      - PORT=3003
+      - DB_HOST=orders-db
+      - DB_PORT=5432
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_NAME=orders_db
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - USER_SERVICE_URL=http://user-service:3001
+      - PRODUCT_SERVICE_URL=http://product-service:3002
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3003/health')" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ───────────────────────────────────────────────
+  # Databases
+  # ───────────────────────────────────────────────
+  users-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=users_db
+    volumes:
+      - users_data:/var/lib/postgresql/data
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  products-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=products_db
+    volumes:
+      - products_data:/var/lib/postgresql/data
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  orders-db:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=orders_db
+    volumes:
+      - orders_data:/var/lib/postgresql/data
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ───────────────────────────────────────────────
+  # Redis (cache)
+  # ───────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ───────────────────────────────────────────────
+  # RabbitMQ (message broker)
+  # ───────────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "15672:15672"
+    networks:
+      - microservices
+    healthcheck:
+      test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+# ───────────────────────────────────────────────
+# Volumes
+# ───────────────────────────────────────────────
+volumes:
+  users_data:
+  products_data:
+  orders_data:
+
+    # ───────────────────────────────────────────────
+    # Networks
+    # ───────────────────────────────────────────────
+networks:
+  microservices:
+    driver: bridge
